@@ -20,6 +20,7 @@ Performance:
 
 from typing import Dict, Any, List, Optional
 from google.ads.googleads.client import GoogleAdsClient
+from google.protobuf import field_mask_pb2
 from dataclasses import dataclass
 from enum import Enum
 
@@ -76,24 +77,57 @@ class ExtensionsManager:
         """
         self.client = client
 
+    @staticmethod
+    def _require_one_target(campaign_id: Optional[str], ad_group_id: Optional[str]) -> None:
+        if bool(campaign_id) == bool(ad_group_id):
+            raise ValueError("Provide exactly one of campaign_id or ad_group_id")
+
+    def _link_asset(
+        self,
+        customer_id: str,
+        asset_resource_name: str,
+        field_type: str,
+        campaign_id: Optional[str] = None,
+        ad_group_id: Optional[str] = None
+    ) -> None:
+        """Attach an asset to a campaign (CampaignAssetService) or an ad group (AdGroupAssetService)."""
+        if ad_group_id:
+            service = self.client.get_service("AdGroupAssetService")
+            operation = self.client.get_type("AdGroupAssetOperation")
+            link = operation.create
+            link.ad_group = self.client.get_service("AdGroupService").ad_group_path(customer_id, ad_group_id)
+            link.asset = asset_resource_name
+            link.field_type = self.client.enums.AssetFieldTypeEnum[field_type]
+            service.mutate_ad_group_assets(customer_id=customer_id, operations=[operation])
+        else:
+            service = self.client.get_service("CampaignAssetService")
+            operation = self.client.get_type("CampaignAssetOperation")
+            link = operation.create
+            link.campaign = self.client.get_service("CampaignService").campaign_path(customer_id, campaign_id)
+            link.asset = asset_resource_name
+            link.field_type = self.client.enums.AssetFieldTypeEnum[field_type]
+            service.mutate_campaign_assets(customer_id=customer_id, operations=[operation])
+
     def add_sitelink_extension(
         self,
         customer_id: str,
-        campaign_id: str,
-        sitelinks: List[SitelinkConfig]
+        campaign_id: Optional[str],
+        sitelinks: List[SitelinkConfig],
+        ad_group_id: Optional[str] = None
     ) -> Dict[str, Any]:
-        """Add sitelink extensions to a campaign.
+        """Add sitelink extensions to a campaign or an ad group.
 
         Args:
             customer_id: Customer ID (without hyphens)
-            campaign_id: Campaign ID
+            campaign_id: Campaign ID (exactly one of campaign_id / ad_group_id)
             sitelinks: List of sitelink configurations
+            ad_group_id: Ad group ID, to attach at ad-group level instead
 
         Returns:
             Created sitelink extension details
         """
+        self._require_one_target(campaign_id, ad_group_id)
         asset_service = self.client.get_service("AssetService")
-        campaign_asset_service = self.client.get_service("CampaignAssetService")
 
         created_sitelinks = []
 
@@ -115,19 +149,8 @@ class ExtensionsManager:
             )
             asset_resource_name = asset_response.results[0].resource_name
 
-            # Link asset to campaign
-            campaign_asset_operation = self.client.get_type("CampaignAssetOperation")
-            campaign_asset = campaign_asset_operation.create
-
-            campaign_asset.asset = asset_resource_name
-            campaign_asset.campaign = self.client.get_service("CampaignService").campaign_path(
-                customer_id, campaign_id
-            )
-            campaign_asset.field_type = self.client.enums.AssetFieldTypeEnum.SITELINK
-
-            campaign_asset_service.mutate_campaign_assets(
-                customer_id=customer_id,
-                operations=[campaign_asset_operation]
+            self._link_asset(
+                customer_id, asset_resource_name, "SITELINK", campaign_id, ad_group_id
             )
 
             created_sitelinks.append({
@@ -138,28 +161,85 @@ class ExtensionsManager:
 
         return {
             'campaign_id': campaign_id,
+            'ad_group_id': ad_group_id,
             'sitelinks_added': len(created_sitelinks),
             'sitelinks': created_sitelinks
         }
 
-    def add_callout_extension(
+    def update_sitelink(
         self,
         customer_id: str,
-        campaign_id: str,
-        callouts: List[CalloutConfig]
+        asset_id: str,
+        link_text: Optional[str] = None,
+        final_url: Optional[str] = None,
+        description1: Optional[str] = None,
+        description2: Optional[str] = None
     ) -> Dict[str, Any]:
-        """Add callout extensions to a campaign.
+        """Edit an existing sitelink asset in place.
+
+        Only the fields passed are changed. The asset is account-level, so the edit
+        shows everywhere the sitelink is linked.
 
         Args:
             customer_id: Customer ID (without hyphens)
-            campaign_id: Campaign ID
+            asset_id: Sitelink asset ID
+            link_text: New link text
+            final_url: New landing page URL (replaces the current final URLs)
+            description1: New description line 1 ("" clears it)
+            description2: New description line 2 ("" clears it)
+
+        Returns:
+            Update result with the field mask applied
+        """
+        asset_service = self.client.get_service("AssetService")
+        asset_operation = self.client.get_type("AssetOperation")
+        asset = asset_operation.update
+        asset.resource_name = asset_service.asset_path(customer_id, asset_id)
+
+        paths = []
+        if link_text is not None:
+            asset.sitelink_asset.link_text = link_text
+            paths.append("sitelink_asset.link_text")
+        if description1 is not None:
+            asset.sitelink_asset.description1 = description1
+            paths.append("sitelink_asset.description1")
+        if description2 is not None:
+            asset.sitelink_asset.description2 = description2
+            paths.append("sitelink_asset.description2")
+        if final_url is not None:
+            asset.final_urls.append(final_url)
+            paths.append("final_urls")
+        if not paths:
+            raise ValueError("Nothing to update: pass at least one field")
+
+        self.client.copy_from(
+            asset_operation.update_mask,
+            field_mask_pb2.FieldMask(paths=paths)
+        )
+        asset_service.mutate_assets(customer_id=customer_id, operations=[asset_operation])
+
+        return {'asset_id': asset_id, 'updated_fields': paths}
+
+    def add_callout_extension(
+        self,
+        customer_id: str,
+        campaign_id: Optional[str],
+        callouts: List[CalloutConfig],
+        ad_group_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Add callout extensions to a campaign or an ad group.
+
+        Args:
+            customer_id: Customer ID (without hyphens)
+            campaign_id: Campaign ID (exactly one of campaign_id / ad_group_id)
             callouts: List of callout configurations
+            ad_group_id: Ad group ID, to attach at ad-group level instead
 
         Returns:
             Created callout extension details
         """
+        self._require_one_target(campaign_id, ad_group_id)
         asset_service = self.client.get_service("AssetService")
-        campaign_asset_service = self.client.get_service("CampaignAssetService")
 
         created_callouts = []
 
@@ -178,19 +258,8 @@ class ExtensionsManager:
             )
             asset_resource_name = asset_response.results[0].resource_name
 
-            # Link asset to campaign
-            campaign_asset_operation = self.client.get_type("CampaignAssetOperation")
-            campaign_asset = campaign_asset_operation.create
-
-            campaign_asset.asset = asset_resource_name
-            campaign_asset.campaign = self.client.get_service("CampaignService").campaign_path(
-                customer_id, campaign_id
-            )
-            campaign_asset.field_type = self.client.enums.AssetFieldTypeEnum.CALLOUT
-
-            campaign_asset_service.mutate_campaign_assets(
-                customer_id=customer_id,
-                operations=[campaign_asset_operation]
+            self._link_asset(
+                customer_id, asset_resource_name, "CALLOUT", campaign_id, ad_group_id
             )
 
             created_callouts.append({
@@ -200,6 +269,7 @@ class ExtensionsManager:
 
         return {
             'campaign_id': campaign_id,
+            'ad_group_id': ad_group_id,
             'callouts_added': len(created_callouts),
             'callouts': created_callouts
         }
@@ -266,23 +336,25 @@ class ExtensionsManager:
     def add_structured_snippet(
         self,
         customer_id: str,
-        campaign_id: str,
+        campaign_id: Optional[str],
         header: str,
-        values: List[str]
+        values: List[str],
+        ad_group_id: Optional[str] = None
     ) -> Dict[str, Any]:
-        """Add structured snippet extension to a campaign.
+        """Add structured snippet extension to a campaign or an ad group.
 
         Args:
             customer_id: Customer ID (without hyphens)
-            campaign_id: Campaign ID
+            campaign_id: Campaign ID (exactly one of campaign_id / ad_group_id)
+            ad_group_id: Ad group ID, to attach at ad-group level instead
             header: Snippet header (e.g., "Types", "Brands", "Services")
             values: List of values (e.g., ["Economy", "Compact", "SUV"])
 
         Returns:
             Created structured snippet details
         """
+        self._require_one_target(campaign_id, ad_group_id)
         asset_service = self.client.get_service("AssetService")
-        campaign_asset_service = self.client.get_service("CampaignAssetService")
 
         # Create structured snippet asset
         asset_operation = self.client.get_type("AssetOperation")
@@ -299,23 +371,13 @@ class ExtensionsManager:
         )
         asset_resource_name = asset_response.results[0].resource_name
 
-        # Link asset to campaign
-        campaign_asset_operation = self.client.get_type("CampaignAssetOperation")
-        campaign_asset = campaign_asset_operation.create
-
-        campaign_asset.asset = asset_resource_name
-        campaign_asset.campaign = self.client.get_service("CampaignService").campaign_path(
-            customer_id, campaign_id
-        )
-        campaign_asset.field_type = self.client.enums.AssetFieldTypeEnum.STRUCTURED_SNIPPET
-
-        campaign_asset_service.mutate_campaign_assets(
-            customer_id=customer_id,
-            operations=[campaign_asset_operation]
+        self._link_asset(
+            customer_id, asset_resource_name, "STRUCTURED_SNIPPET", campaign_id, ad_group_id
         )
 
         return {
             'campaign_id': campaign_id,
+            'ad_group_id': ad_group_id,
             'header': header,
             'values': values,
             'asset_resource_name': asset_resource_name

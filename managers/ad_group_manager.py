@@ -200,6 +200,11 @@ class AdGroupManager:
             ad_group.final_url_suffix = updates["final_url_suffix"]
             update_mask_paths.append("final_url_suffix")
 
+        # Update tracking template
+        if "tracking_url_template" in updates:
+            ad_group.tracking_url_template = updates["tracking_url_template"]
+            update_mask_paths.append("tracking_url_template")
+
         # Set field mask
         self.client.copy_from(
             ad_group_operation.update_mask,

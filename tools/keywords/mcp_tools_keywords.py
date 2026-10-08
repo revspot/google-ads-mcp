@@ -182,6 +182,78 @@ def register_keyword_tools(mcp: FastMCP):
                 return f"❌ Failed to add negative keywords: {error_msg}"
 
     @mcp.tool()
+    def google_ads_remove_negative_keywords(
+        customer_id: str,
+        criterion_ids: List[str],
+        ad_group_id: Optional[str] = None,
+        campaign_id: Optional[str] = None
+    ) -> str:
+        """
+        Remove negative keywords from an ad group or a campaign.
+
+        Give exactly one of ad_group_id or campaign_id. The call is refused if any
+        ID is not a negative keyword at that level, so a positive keyword or another
+        criterion type cannot be removed by mistake.
+
+        Args:
+            customer_id: Customer ID (without hyphens)
+            criterion_ids: Criterion IDs of the negative keywords to remove.
+                Ad group level: google_ads_list_keywords shows them with negative=true.
+                Campaign level: google_ads_custom_query, e.g.
+                "SELECT campaign_criterion.criterion_id, campaign_criterion.keyword.text,
+                campaign_criterion.keyword.match_type FROM campaign_criterion
+                WHERE campaign.id = 123 AND campaign_criterion.negative = TRUE"
+            ad_group_id: Remove from this ad group
+            campaign_id: Remove from this campaign
+
+        Returns:
+            Success message with the number removed
+        """
+        with performance_logger.track_operation('remove_negative_keywords', customer_id=customer_id):
+            try:
+                if bool(ad_group_id) == bool(campaign_id):
+                    return "❌ Provide exactly one of ad_group_id or campaign_id"
+                if not criterion_ids:
+                    return "⚠️ No criterion_ids specified"
+
+                client = get_auth_manager().get_client()
+                keyword_manager = KeywordManager(client)
+
+                result = keyword_manager.remove_negative_keywords(
+                    customer_id,
+                    criterion_ids,
+                    ad_group_id=ad_group_id,
+                    campaign_id=campaign_id
+                )
+
+                # Audit log
+                audit_logger.log_api_call(
+                    customer_id=customer_id,
+                    operation="remove_negative_keywords",
+                    resource_type="keyword",
+                    resource_id=ad_group_id or campaign_id,
+                    action="delete",
+                    result="success",
+                    details={
+                        'level': result['level'],
+                        'criterion_ids': criterion_ids
+                    }
+                )
+
+                # Invalidate cache
+                get_cache_manager().invalidate(customer_id, ResourceType.KEYWORD)
+
+                output = f"✅ Negative keywords removed successfully!\n\n"
+                output += f"**Level**: {result['level']} {ad_group_id or campaign_id}\n"
+                output += f"**Negative Keywords Removed**: {result['negative_keywords_removed']}\n\n"
+                output += "Your ads can now show again for searches these keywords were blocking."
+                return output
+
+            except Exception as e:
+                error_msg = ErrorHandler.handle_error(e, context="remove_negative_keywords")
+                return f"❌ Failed to remove negative keywords: {error_msg}"
+
+    @mcp.tool()
     def google_ads_add_shared_negative_keywords(
         customer_id: str,
         shared_set_id: str,

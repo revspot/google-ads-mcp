@@ -204,6 +204,74 @@ class AdManager:
             "message": f"Ad status updated to {status.value}"
         }
 
+    def update_ad(
+        self,
+        customer_id: str,
+        ad_id: str,
+        updates: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """
+        Edit an existing ad in place via AdService.
+
+        Args:
+            customer_id: Customer ID
+            ad_id: Ad ID (the ad, not the ad group ad)
+            updates: Any of final_urls, final_mobile_urls, final_url_suffix,
+                tracking_url_template, path1, path2, headlines, descriptions.
+                headlines/descriptions are lists of str or {"text", "pinned_field"}
+                dicts and REPLACE the current list (Responsive Search Ads only).
+
+        Returns:
+            Operation result with the field mask applied
+        """
+        ad_service = self.client.get_service("AdService")
+        ad_operation = self.client.get_type("AdOperation")
+        ad = ad_operation.update
+        ad.resource_name = ad_service.ad_path(customer_id, ad_id)
+
+        paths = []
+        for field in ("final_urls", "final_mobile_urls"):
+            if field in updates:
+                getattr(ad, field).extend(updates[field])
+                paths.append(field)
+        for field in ("final_url_suffix", "tracking_url_template"):
+            if field in updates:
+                setattr(ad, field, updates[field])
+                paths.append(field)
+        for field in ("path1", "path2"):
+            if field in updates:
+                setattr(ad.responsive_search_ad, field, updates[field])
+                paths.append(f"responsive_search_ad.{field}")
+        for field in ("headlines", "descriptions"):
+            if field in updates:
+                getattr(ad.responsive_search_ad, field).extend(
+                    [self._text_asset(item) for item in updates[field]]
+                )
+                paths.append(f"responsive_search_ad.{field}")
+
+        self.client.copy_from(
+            ad_operation.update_mask,
+            field_mask_pb2.FieldMask(paths=paths)
+        )
+        ad_service.mutate_ads(customer_id=customer_id, operations=[ad_operation])
+
+        logger.info(f"Updated ad {ad_id}: {', '.join(paths)}")
+
+        return {"ad_id": ad_id, "updated_fields": paths}
+
+    def _text_asset(self, item):
+        """AdTextAsset from a plain string or {"text": ..., "pinned_field": "HEADLINE_1"}."""
+        asset = self.client.get_type("AdTextAsset")
+        if isinstance(item, str):
+            asset.text = item
+        else:
+            asset.text = item["text"]
+            if item.get("pinned_field"):
+                asset.pinned_field = self.client.enums.ServedAssetFieldTypeEnum[
+                    item["pinned_field"].upper()
+                ]
+        return asset
+
     # ========================================================================
     # Ad Information
     # ========================================================================

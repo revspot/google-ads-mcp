@@ -333,6 +333,93 @@ class CampaignManager:
             "updated_fields": field_mask
         }
 
+    def update_campaign_bidding(
+        self,
+        customer_id: str,
+        campaign_id: str,
+        strategy_type: BiddingStrategyType,
+        target_cpa_micros: Optional[int] = None,
+        target_roas: Optional[float] = None,
+        cpc_bid_ceiling_micros: Optional[int] = None
+    ) -> Dict[str, Any]:
+        """
+        Set a campaign's own (non-portfolio) bidding strategy and its targets.
+
+        Works both for editing a target in place (add a target CPA to Maximize
+        Conversions) and for switching strategies (Manual CPC -> Target ROAS).
+        A target of 0 removes it.
+
+        Args:
+            customer_id: Customer ID
+            campaign_id: Campaign ID
+            strategy_type: MANUAL_CPC, MAXIMIZE_CONVERSIONS, MAXIMIZE_CONVERSION_VALUE,
+                TARGET_CPA, TARGET_ROAS or TARGET_SPEND
+            target_cpa_micros: For MAXIMIZE_CONVERSIONS and TARGET_CPA
+            target_roas: For MAXIMIZE_CONVERSION_VALUE and TARGET_ROAS
+            cpc_bid_ceiling_micros: Max CPC bid limit (any strategy except MANUAL_CPC)
+
+        Returns:
+            Update result with the field mask applied
+        """
+        campaign_service = self.client.get_service("CampaignService")
+        campaign_operation = self.client.get_type("CampaignOperation")
+        campaign = campaign_operation.update
+        campaign.resource_name = campaign_service.campaign_path(customer_id, campaign_id)
+
+        # The mask must name leaf fields (a parent is rejected with FIELD_HAS_SUBFIELDS),
+        # and writing a leaf is also what moves the campaign onto that strategy, so each
+        # branch always writes its primary leaf, even as 0/False.
+        if strategy_type == BiddingStrategyType.MANUAL_CPC:
+            campaign.manual_cpc.enhanced_cpc_enabled = False
+            paths = ["manual_cpc.enhanced_cpc_enabled"]
+        elif strategy_type == BiddingStrategyType.MAXIMIZE_CONVERSIONS:
+            campaign.maximize_conversions.target_cpa_micros = target_cpa_micros or 0
+            paths = ["maximize_conversions.target_cpa_micros"]
+        elif strategy_type == BiddingStrategyType.MAXIMIZE_CONVERSION_VALUE:
+            campaign.maximize_conversion_value.target_roas = target_roas or 0.0
+            paths = ["maximize_conversion_value.target_roas"]
+        elif strategy_type == BiddingStrategyType.TARGET_CPA:
+            if not target_cpa_micros:
+                raise ValueError("TARGET_CPA requires a target CPA")
+            campaign.target_cpa.target_cpa_micros = target_cpa_micros
+            paths = ["target_cpa.target_cpa_micros"]
+        elif strategy_type == BiddingStrategyType.TARGET_ROAS:
+            if not target_roas:
+                raise ValueError("TARGET_ROAS requires a target ROAS")
+            campaign.target_roas.target_roas = target_roas
+            paths = ["target_roas.target_roas"]
+        elif strategy_type == BiddingStrategyType.TARGET_SPEND:
+            campaign.target_spend.cpc_bid_ceiling_micros = cpc_bid_ceiling_micros or 0
+            paths = ["target_spend.cpc_bid_ceiling_micros"]
+        else:
+            raise ValueError(f"{strategy_type.value} cannot be set as a campaign-owned strategy here")
+
+        if cpc_bid_ceiling_micros is not None and strategy_type not in (
+            BiddingStrategyType.MANUAL_CPC, BiddingStrategyType.TARGET_SPEND
+        ):
+            field = paths[0].split(".")[0]
+            getattr(campaign, field).cpc_bid_ceiling_micros = cpc_bid_ceiling_micros
+            paths.append(f"{field}.cpc_bid_ceiling_micros")
+
+        self.client.copy_from(
+            campaign_operation.update_mask,
+            field_mask_pb2.FieldMask(paths=paths)
+        )
+
+        response = campaign_service.mutate_campaigns(
+            customer_id=customer_id,
+            operations=[campaign_operation]
+        )
+
+        logger.info(f"Updated campaign {campaign_id} bidding: {', '.join(paths)}")
+
+        return {
+            "campaign_id": campaign_id,
+            "resource_name": response.results[0].resource_name,
+            "bidding_strategy_type": strategy_type.value,
+            "updated_fields": paths
+        }
+
     def update_campaign_status(
         self,
         customer_id: str,

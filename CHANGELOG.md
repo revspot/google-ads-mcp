@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- In-place editing tools: `google_ads_update_ad` (final/mobile URLs, display paths, URL suffix,
+  tracking template, RSA headlines and descriptions), `google_ads_update_sitelink`,
+  `google_ads_remove_asset_link`, `google_ads_update_campaign_bidding` (a campaign's own
+  strategy and targets, e.g. target CPA on Maximize Conversions) and
+  `google_ads_remove_negative_keywords` (ad group or campaign level).
+- `ad_group_id` on `google_ads_add_sitelink_extension`, `google_ads_add_callout_extension` and
+  `google_ads_add_structured_snippet` to attach assets at ad-group level; the add tools now
+  return asset IDs so the edit and detach tools can be used afterwards.
+- `final_url_suffix` and `tracking_url_template` on `google_ads_update_ad_group`.
 - Publish-readiness hardening (CI workflows, secret scanning, release validation).
 - Baseline unit tests for configuration, auth manager, and campaign manager.
 - VirusTotal audit workflow and report generation script.

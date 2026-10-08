@@ -6,7 +6,7 @@ Ad creation and management tools for Google Ads MCP Server.
 
 from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, Field
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Union
 from enum import Enum
 import json
 
@@ -204,6 +204,98 @@ def register_ad_tools(mcp: FastMCP):
             except Exception as e:
                 error_msg = ErrorHandler.handle_error(e, context="update_ad_status")
                 return f"❌ Failed to update ad status: {error_msg}"
+
+    @mcp.tool()
+    def google_ads_update_ad(
+        customer_id: str,
+        ad_id: str,
+        final_urls: Optional[List[str]] = None,
+        final_mobile_urls: Optional[List[str]] = None,
+        final_url_suffix: Optional[str] = None,
+        tracking_url_template: Optional[str] = None,
+        path1: Optional[str] = None,
+        path2: Optional[str] = None,
+        headlines: Optional[List[Union[str, Dict[str, str]]]] = None,
+        descriptions: Optional[List[Union[str, Dict[str, str]]]] = None
+    ) -> str:
+        """
+        Edit an existing ad in place, without recreating it.
+
+        Only the fields you pass are changed. Pass an empty string to clear the URL
+        suffix, tracking template or a display path. headlines and descriptions
+        REPLACE the ad's current list, so pass the full set you want to keep
+        (Responsive Search Ads only); the ad is then re-reviewed before serving.
+
+        Args:
+            customer_id: Customer ID (without hyphens)
+            ad_id: Ad ID (from google_ads_list_ads or google_ads_get_ad_details)
+            final_urls: New landing page URL(s)
+            final_mobile_urls: New mobile landing page URL(s)
+            final_url_suffix: Parameters appended to the final URL, e.g. 'utm_source=google&utm_medium=cpc'
+            tracking_url_template: Tracking template, e.g. '{lpurl}?src={network}'
+            path1: Display path 1 (max 15 chars)
+            path2: Display path 2 (max 15 chars)
+            headlines: 3-15 headlines, each a string or {"text": "...", "pinned_field": "HEADLINE_1"}
+            descriptions: 2-4 descriptions, each a string or {"text": "...", "pinned_field": "DESCRIPTION_1"}
+
+        Returns:
+            Success message listing the updated fields
+
+        Example:
+            google_ads_update_ad(
+                customer_id="1234567890",
+                ad_id="987654321",
+                final_urls=["https://example.com/new-landing"],
+                headlines=["Premium Running Shoes", {"text": "Free Shipping", "pinned_field": "HEADLINE_2"}, "Shop Now"]
+            )
+        """
+        with performance_logger.track_operation('update_ad', customer_id=customer_id):
+            try:
+                if headlines is not None and not 3 <= len(headlines) <= 15:
+                    return "❌ Must provide 3-15 headlines"
+                if descriptions is not None and not 2 <= len(descriptions) <= 4:
+                    return "❌ Must provide 2-4 descriptions"
+
+                updates = {
+                    'final_urls': final_urls,
+                    'final_mobile_urls': final_mobile_urls,
+                    'final_url_suffix': final_url_suffix,
+                    'tracking_url_template': tracking_url_template,
+                    'path1': path1,
+                    'path2': path2,
+                    'headlines': headlines,
+                    'descriptions': descriptions,
+                }
+                updates = {k: v for k, v in updates.items() if v is not None}
+                if not updates:
+                    return "⚠️ No updates specified. Provide at least one field to update."
+
+                client = get_auth_manager().get_client()
+                result = AdManager(client).update_ad(customer_id, ad_id, updates)
+
+                # Audit log
+                audit_logger.log_api_call(
+                    customer_id=customer_id,
+                    operation="update_ad",
+                    resource_type="ad",
+                    resource_id=ad_id,
+                    action="update",
+                    result="success",
+                    details={'updated_fields': result['updated_fields']}
+                )
+
+                # Invalidate cache
+                get_cache_manager().invalidate(customer_id, ResourceType.AD)
+
+                output = f"✅ Ad {ad_id} updated successfully!\n\n"
+                output += f"**Updated Fields**: {', '.join(result['updated_fields'])}\n"
+                if headlines is not None or descriptions is not None:
+                    output += "\nℹ️ Ad text changed: the ad goes back through policy review before the new copy serves."
+                return output
+
+            except Exception as e:
+                error_msg = ErrorHandler.handle_error(e, context="update_ad")
+                return f"❌ Failed to update ad: {error_msg}"
 
     # ============================================================================
     # Ad Information

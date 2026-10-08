@@ -196,6 +196,82 @@ class KeywordManager:
             "message": f"Successfully added {len(operations)} negative keywords"
         }
 
+    def remove_negative_keywords(
+        self,
+        customer_id: str,
+        criterion_ids: List[str],
+        ad_group_id: Optional[str] = None,
+        campaign_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Remove negative keywords from an ad group or a campaign.
+
+        Refuses the whole call if any ID is not a negative keyword at that level,
+        so a positive keyword or a location/audience criterion cannot be removed
+        by passing the wrong ID.
+
+        Args:
+            customer_id: Customer ID
+            criterion_ids: Criterion IDs of the negative keywords
+            ad_group_id: Remove from this ad group (exactly one of the two)
+            campaign_id: Remove from this campaign (exactly one of the two)
+
+        Returns:
+            Operation result
+        """
+        if bool(ad_group_id) == bool(campaign_id):
+            raise ValueError("Provide exactly one of ad_group_id or campaign_id")
+
+        level, parent_id = ("ad_group", ad_group_id) if ad_group_id else ("campaign", campaign_id)
+        criterion = f"{level}_criterion"
+        id_list = ", ".join(str(int(cid)) for cid in criterion_ids)
+
+        ga_service = self.client.get_service("GoogleAdsService")
+        rows = ga_service.search(
+            customer_id=customer_id,
+            query=f"""
+                SELECT {criterion}.criterion_id, {criterion}.negative, {criterion}.type
+                FROM {criterion}
+                WHERE {level}.id = {int(parent_id)} AND {criterion}.criterion_id IN ({id_list})
+            """
+        )
+        negatives = set()
+        for row in rows:
+            crit = getattr(row, criterion)
+            if crit.negative and crit.type_.name == "KEYWORD":
+                negatives.add(str(crit.criterion_id))
+        bad = [cid for cid in criterion_ids if str(cid) not in negatives]
+        if bad:
+            raise ValueError(
+                f"Not negative keywords in {level} {parent_id}: {', '.join(bad)}. Nothing was removed."
+            )
+
+        if ad_group_id:
+            service = self.client.get_service("AdGroupCriterionService")
+            operations = []
+            for cid in criterion_ids:
+                operation = self.client.get_type("AdGroupCriterionOperation")
+                operation.remove = service.ad_group_criterion_path(customer_id, ad_group_id, cid)
+                operations.append(operation)
+            response = service.mutate_ad_group_criteria(customer_id=customer_id, operations=operations)
+        else:
+            service = self.client.get_service("CampaignCriterionService")
+            operations = []
+            for cid in criterion_ids:
+                operation = self.client.get_type("CampaignCriterionOperation")
+                operation.remove = service.campaign_criterion_path(customer_id, campaign_id, cid)
+                operations.append(operation)
+            response = service.mutate_campaign_criteria(customer_id=customer_id, operations=operations)
+
+        removed = len(response.results)
+        logger.info(f"Removed {removed} negative keywords from {level} {parent_id}")
+
+        return {
+            "negative_keywords_removed": removed,
+            "level": level,
+            "message": f"Successfully removed {removed} negative keywords"
+        }
+
     def add_keywords_to_shared_set(
         self,
         customer_id: str,

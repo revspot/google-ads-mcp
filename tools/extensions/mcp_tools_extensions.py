@@ -11,6 +11,8 @@ Extension Tools:
 5. google_ads_add_price_extension - Add price lists
 6. google_ads_add_promotion_extension - Add promotions
 7. google_ads_extension_performance_report - Extension metrics
+8. google_ads_update_sitelink - Edit an existing sitelink in place
+9. google_ads_remove_asset_link - Detach an extension from a campaign or ad group
 """
 
 from typing import Optional
@@ -37,10 +39,11 @@ def register_extension_tools(mcp):
     @mcp.tool()
     def google_ads_add_sitelink_extension(
         customer_id: str,
-        campaign_id: str,
-        sitelinks_json: str
+        sitelinks_json: str,
+        campaign_id: Optional[str] = None,
+        ad_group_id: Optional[str] = None
     ) -> str:
-        """Add sitelink extensions to a campaign.
+        """Add sitelink extensions to a campaign or an ad group.
 
         Sitelinks are additional links that appear below your main ad, directing
         users to specific pages on your website. They increase ad size, improve CTR,
@@ -48,8 +51,9 @@ def register_extension_tools(mcp):
 
         Args:
             customer_id: Google Ads customer ID (10 digits, no hyphens)
-            campaign_id: Campaign ID to add sitelinks
             sitelinks_json: JSON array of sitelink configurations
+            campaign_id: Campaign to attach the sitelinks to (give exactly one of campaign_id / ad_group_id)
+            ad_group_id: Ad group to attach them to instead, for ad-group-level sitelinks
 
         Sitelink Configuration Schema:
         ```json
@@ -81,6 +85,9 @@ def register_extension_tools(mcp):
         """
         with performance_logger.track_operation('add_sitelink_extension', customer_id=customer_id):
             try:
+                if bool(campaign_id) == bool(ad_group_id):
+                    return "❌ Provide exactly one of campaign_id or ad_group_id"
+
                 client = get_auth_manager().get_client()
                 extensions_manager = ExtensionsManager(client)
 
@@ -112,24 +119,29 @@ def register_extension_tools(mcp):
                 result = extensions_manager.add_sitelink_extension(
                     customer_id=customer_id,
                     campaign_id=campaign_id,
-                    sitelinks=sitelinks
+                    sitelinks=sitelinks,
+                    ad_group_id=ad_group_id
                 )
 
                 audit_logger.log_api_call(
                     customer_id=customer_id,
                     operation='add_sitelink_extension',
                     campaign_id=campaign_id,
+                    ad_group_id=ad_group_id,
                     status='success'
                 )
 
                 output = f"# 🔗 Sitelink Extensions Added\n\n"
-                output += f"**Campaign ID**: {result['campaign_id']}\n"
+                output += f"**Ad Group ID**: {ad_group_id}\n" if ad_group_id else f"**Campaign ID**: {campaign_id}\n"
                 output += f"**Sitelinks Added**: {result['sitelinks_added']}\n\n"
 
                 output += "## Sitelinks\n\n"
                 for sl in result['sitelinks']:
                     output += f"### {sl['link_text']}\n"
-                    output += f"- **URL**: {sl['final_url']}\n\n"
+                    output += f"- **URL**: {sl['final_url']}\n"
+                    output += f"- **Asset ID**: {sl['asset_resource_name'].split('/')[-1]}\n\n"
+
+                output += "Use the asset IDs with google_ads_update_sitelink or google_ads_remove_asset_link.\n\n"
 
                 output += "## Benefits of Sitelinks\n\n"
                 output += "✅ **Increased Ad Size** - Take up more space in search results\n"
@@ -150,20 +162,105 @@ def register_extension_tools(mcp):
                 return f"❌ Failed to add sitelink extensions: {error_msg}"
 
     @mcp.tool()
+    def google_ads_update_sitelink(
+        customer_id: str,
+        asset_id: str,
+        link_text: Optional[str] = None,
+        final_url: Optional[str] = None,
+        description1: Optional[str] = None,
+        description2: Optional[str] = None
+    ) -> str:
+        """Edit an existing sitelink in place.
+
+        Only the fields you pass are changed. A sitelink is an account-level asset,
+        so the edit shows everywhere it is linked (every campaign and ad group).
+
+        Args:
+            customer_id: Google Ads customer ID (10 digits, no hyphens)
+            asset_id: Sitelink asset ID (returned by google_ads_add_sitelink_extension, or the
+                number after 'assets/' in google_ads_custom_query results on campaign_asset / ad_group_asset)
+            link_text: New link text (1-25 characters)
+            final_url: New landing page URL
+            description1: New description line 1 (max 35 characters; pass '' to clear)
+            description2: New description line 2 (max 35 characters; pass '' to clear)
+
+        Returns:
+            Update result listing the changed fields
+
+        Example:
+            google_ads_update_sitelink(
+                customer_id="1234567890",
+                asset_id="98765",
+                link_text="Shop Sale",
+                final_url="https://example.com/sale"
+            )
+        """
+        with performance_logger.track_operation('update_sitelink', customer_id=customer_id):
+            try:
+                if link_text is not None and not 1 <= len(link_text) <= 25:
+                    return "❌ link_text must be 1-25 characters"
+                for label, desc in (("description1", description1), ("description2", description2)):
+                    if desc is not None and len(desc) > 35:
+                        return f"❌ {label} exceeds 35 characters"
+                if all(v is None for v in (link_text, final_url, description1, description2)):
+                    return "⚠️ No updates specified. Provide at least one field to update."
+
+                client = get_auth_manager().get_client()
+                extensions_manager = ExtensionsManager(client)
+
+                result = extensions_manager.update_sitelink(
+                    customer_id=customer_id,
+                    asset_id=asset_id.split("/")[-1],
+                    link_text=link_text,
+                    final_url=final_url,
+                    description1=description1,
+                    description2=description2
+                )
+
+                audit_logger.log_api_call(
+                    customer_id=customer_id,
+                    operation='update_sitelink',
+                    resource_type='asset',
+                    resource_id=result['asset_id'],
+                    action='update',
+                    status='success'
+                )
+
+                output = f"# 🔗 Sitelink Updated\n\n"
+                output += f"**Asset ID**: {result['asset_id']}\n"
+                output += f"**Updated Fields**: {', '.join(result['updated_fields'])}\n"
+                if link_text is not None:
+                    output += f"**Link Text**: {link_text}\n"
+                if final_url is not None:
+                    output += f"**URL**: {final_url}\n"
+                if description1 is not None:
+                    output += f"**Description 1**: {description1 or '(cleared)'}\n"
+                if description2 is not None:
+                    output += f"**Description 2**: {description2 or '(cleared)'}\n"
+                output += "\nℹ️ The change applies everywhere this sitelink is linked and goes through policy review."
+                return output
+
+            except Exception as e:
+                error_msg = ErrorHandler.handle_error(e, context="update_sitelink")
+                return f"❌ Failed to update sitelink: {error_msg}"
+
+    @mcp.tool()
     def google_ads_add_callout_extension(
         customer_id: str,
-        campaign_id: str,
-        callouts_json: str
+        callouts_json: str,
+        campaign_id: Optional[str] = None,
+        ad_group_id: Optional[str] = None
     ) -> str:
-        """Add callout extensions to a campaign.
+        """Add callout extensions to a campaign or an ad group.
 
         Callouts are short, descriptive snippets that highlight key benefits,
         features, or offerings. They appear below your ad text.
 
         Args:
             customer_id: Google Ads customer ID (10 digits, no hyphens)
-            campaign_id: Campaign ID to add callouts
             callouts_json: JSON array of callout texts
+            campaign_id: Campaign to attach the callouts to (give exactly one of campaign_id / ad_group_id)
+            ad_group_id: Ad group to attach them to instead, for ad-group-level callouts
 
         Callout Configuration Schema:
         ```json
@@ -191,6 +288,9 @@ def register_extension_tools(mcp):
         """
         with performance_logger.track_operation('add_callout_extension', customer_id=customer_id):
             try:
+                if bool(campaign_id) == bool(ad_group_id):
+                    return "❌ Provide exactly one of campaign_id or ad_group_id"
+
                 client = get_auth_manager().get_client()
                 extensions_manager = ExtensionsManager(client)
 
@@ -220,23 +320,25 @@ def register_extension_tools(mcp):
                 result = extensions_manager.add_callout_extension(
                     customer_id=customer_id,
                     campaign_id=campaign_id,
-                    callouts=callouts
+                    callouts=callouts,
+                    ad_group_id=ad_group_id
                 )
 
                 audit_logger.log_api_call(
                     customer_id=customer_id,
                     operation='add_callout_extension',
                     campaign_id=campaign_id,
+                    ad_group_id=ad_group_id,
                     status='success'
                 )
 
                 output = f"# 💬 Callout Extensions Added\n\n"
-                output += f"**Campaign ID**: {result['campaign_id']}\n"
+                output += f"**Ad Group ID**: {ad_group_id}\n" if ad_group_id else f"**Campaign ID**: {campaign_id}\n"
                 output += f"**Callouts Added**: {result['callouts_added']}\n\n"
 
                 output += "## Callouts\n\n"
                 for co in result['callouts']:
-                    output += f"- {co['callout_text']}\n"
+                    output += f"- {co['callout_text']} (asset ID {co['asset_resource_name'].split('/')[-1]})\n"
 
                 output += "\n## Why Use Callouts?\n\n"
                 output += "✅ **Highlight Benefits** - Showcase what makes you unique\n"
@@ -350,20 +452,22 @@ def register_extension_tools(mcp):
     @mcp.tool()
     def google_ads_add_structured_snippet(
         customer_id: str,
-        campaign_id: str,
         header: str,
-        values_json: str
+        values_json: str,
+        campaign_id: Optional[str] = None,
+        ad_group_id: Optional[str] = None
     ) -> str:
-        """Add structured snippet extension to a campaign.
+        """Add structured snippet extension to a campaign or an ad group.
 
         Structured snippets highlight specific aspects of your products or services
         in a predefined format (e.g., Types: Economy, Luxury, SUV).
 
         Args:
             customer_id: Google Ads customer ID (10 digits, no hyphens)
-            campaign_id: Campaign ID to add structured snippet
             header: Snippet header (Types, Brands, Models, Services, Styles, etc.)
             values_json: JSON array of values (3-10 items)
+            campaign_id: Campaign to attach the snippet to (give exactly one of campaign_id / ad_group_id)
+            ad_group_id: Ad group to attach it to instead, for an ad-group-level snippet
 
         Common Headers:
         - Amenities, Brands, Courses, Degree programs, Destinations, Featured hotels,
@@ -383,6 +487,9 @@ def register_extension_tools(mcp):
         """
         with performance_logger.track_operation('add_structured_snippet', customer_id=customer_id):
             try:
+                if bool(campaign_id) == bool(ad_group_id):
+                    return "❌ Provide exactly one of campaign_id or ad_group_id"
+
                 client = get_auth_manager().get_client()
                 extensions_manager = ExtensionsManager(client)
 
@@ -404,18 +511,21 @@ def register_extension_tools(mcp):
                     customer_id=customer_id,
                     campaign_id=campaign_id,
                     header=header,
-                    values=values
+                    values=values,
+                    ad_group_id=ad_group_id
                 )
 
                 audit_logger.log_api_call(
                     customer_id=customer_id,
                     operation='add_structured_snippet',
                     campaign_id=campaign_id,
+                    ad_group_id=ad_group_id,
                     status='success'
                 )
 
                 output = f"# 📋 Structured Snippet Added\n\n"
-                output += f"**Campaign ID**: {result['campaign_id']}\n"
+                output += f"**Ad Group ID**: {ad_group_id}\n" if ad_group_id else f"**Campaign ID**: {campaign_id}\n"
+                output += f"**Asset ID**: {result['asset_resource_name'].split('/')[-1]}\n"
                 output += f"**Header**: {result['header']}\n"
                 output += f"**Values**: {len(result['values'])}\n\n"
 
@@ -445,6 +555,75 @@ def register_extension_tools(mcp):
             except Exception as e:
                 error_msg = ErrorHandler.handle_error(e, context="add_structured_snippet")
                 return f"❌ Failed to add structured snippet: {error_msg}"
+
+    @mcp.tool()
+    def google_ads_remove_asset_link(
+        customer_id: str,
+        asset_id: str,
+        extension_type: str,
+        campaign_id: Optional[str] = None,
+        ad_group_id: Optional[str] = None
+    ) -> str:
+        """Detach a sitelink, callout or structured snippet from a campaign or ad group.
+
+        Only the link is removed. The asset itself is kept and stays attached anywhere
+        else it is used. Give exactly one of campaign_id or ad_group_id.
+
+        Args:
+            customer_id: Google Ads customer ID (10 digits, no hyphens)
+            asset_id: Asset ID (the number after 'assets/' in its resource name)
+            extension_type: sitelink, callout, structured_snippet, call, location, price, promotion or image
+            campaign_id: Campaign the asset is linked to
+            ad_group_id: Ad group the asset is linked to
+
+        Returns:
+            Removal confirmation
+
+        Example:
+            google_ads_remove_asset_link(
+                customer_id="1234567890",
+                asset_id="98765",
+                extension_type="sitelink",
+                campaign_id="12345678"
+            )
+        """
+        with performance_logger.track_operation('remove_asset_link', customer_id=customer_id):
+            try:
+                if bool(campaign_id) == bool(ad_group_id):
+                    return "❌ Provide exactly one of campaign_id or ad_group_id"
+
+                client = get_auth_manager().get_client()
+                extensions_manager = ExtensionsManager(client)
+
+                result = extensions_manager.remove_extension(
+                    customer_id=customer_id,
+                    extension_type=extension_type.lower(),
+                    extension_id=asset_id.split("/")[-1],
+                    remove_from="ad_group" if ad_group_id else "campaign",
+                    resource_id=ad_group_id or campaign_id
+                )
+
+                audit_logger.log_api_call(
+                    customer_id=customer_id,
+                    operation='remove_asset_link',
+                    resource_type='asset',
+                    resource_id=result['extension_id'],
+                    action='delete',
+                    campaign_id=campaign_id,
+                    ad_group_id=ad_group_id,
+                    status='success'
+                )
+
+                output = f"# 🔓 Extension Detached\n\n"
+                output += f"**Type**: {result['extension_type']}\n"
+                output += f"**Asset ID**: {result['extension_id']}\n"
+                output += f"**Ad Group ID**: {ad_group_id}\n" if ad_group_id else f"**Campaign ID**: {campaign_id}\n"
+                output += "\nThe asset still exists and remains linked anywhere else it was attached."
+                return output
+
+            except Exception as e:
+                error_msg = ErrorHandler.handle_error(e, context="remove_asset_link")
+                return f"❌ Failed to remove asset link: {error_msg}"
 
     @mcp.tool()
     def google_ads_add_price_extension(

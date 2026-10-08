@@ -123,7 +123,9 @@ def register_ad_group_tools(mcp: FastMCP):
         ad_group_id: str,
         ad_group_name: Optional[str] = None,
         status: Optional[str] = None,
-        cpc_bid: Optional[float] = None
+        cpc_bid: Optional[float] = None,
+        final_url_suffix: Optional[str] = None,
+        tracking_url_template: Optional[str] = None
     ) -> str:
         """
         Update ad group settings.
@@ -134,6 +136,10 @@ def register_ad_group_tools(mcp: FastMCP):
             ad_group_name: New ad group name (optional)
             status: New status (ENABLED, PAUSED, or REMOVED) (optional)
             cpc_bid: New CPC bid in currency units (optional)
+            final_url_suffix: URL parameters appended to this ad group's landing pages,
+                e.g. 'utm_source=google&utm_medium=cpc'. Pass '' to clear. (optional)
+            tracking_url_template: Tracking template for this ad group, e.g. '{lpurl}?src={network}'.
+                Pass '' to clear. (optional)
 
         Returns:
             Success message with updated fields
@@ -151,6 +157,10 @@ def register_ad_group_tools(mcp: FastMCP):
                     updates['status'] = status.upper()
                 if cpc_bid is not None:
                     updates['cpc_bid_micros'] = int(cpc_bid * 1_000_000)
+                if final_url_suffix is not None:
+                    updates['final_url_suffix'] = final_url_suffix
+                if tracking_url_template is not None:
+                    updates['tracking_url_template'] = tracking_url_template
 
                 if not updates:
                     return "⚠️ No updates specified. Provide at least one field to update."
@@ -181,6 +191,10 @@ def register_ad_group_tools(mcp: FastMCP):
                     output += f"**New Status**: {status.upper()}\n"
                 if 'cpc_bid_micros' in updates:
                     output += f"**New CPC Bid**: ${cpc_bid:.2f}\n"
+                if 'final_url_suffix' in updates:
+                    output += f"**New URL Suffix**: {final_url_suffix or '(cleared)'}\n"
+                if 'tracking_url_template' in updates:
+                    output += f"**New Tracking Template**: {tracking_url_template or '(cleared)'}\n"
 
                 output += f"\nChanges have been applied to the ad group."
 

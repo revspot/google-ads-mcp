@@ -218,6 +218,123 @@ def register_campaign_tools(mcp: FastMCP):
                 return f"❌ Failed to update campaign: {error_msg}"
 
     @mcp.tool()
+    def google_ads_update_campaign_bidding(
+        customer_id: str,
+        campaign_id: str,
+        bidding_strategy_type: Optional[str] = None,
+        target_cpa: Optional[float] = None,
+        target_roas: Optional[float] = None,
+        max_cpc_bid: Optional[float] = None
+    ) -> str:
+        """
+        Change a campaign's own bidding strategy or its targets.
+
+        Edits the strategy the campaign owns itself. For a shared portfolio strategy
+        use google_ads_update_bidding_strategy instead. Leave bidding_strategy_type
+        empty to keep the current strategy and only change its target, e.g. add a
+        target CPA to a Maximize Conversions campaign. Pass a type to switch, e.g.
+        Manual CPC -> Target ROAS. Pass 0 as a target to remove it.
+
+        Args:
+            customer_id: Customer ID (without hyphens)
+            campaign_id: Campaign ID
+            bidding_strategy_type: MANUAL_CPC, MAXIMIZE_CONVERSIONS, MAXIMIZE_CONVERSION_VALUE,
+                TARGET_CPA, TARGET_ROAS or TARGET_SPEND (maximize clicks). Default: keep current.
+            target_cpa: Target CPA in currency units (MAXIMIZE_CONVERSIONS, TARGET_CPA)
+            target_roas: Target ROAS as a ratio, e.g. 4.0 = 400% (MAXIMIZE_CONVERSION_VALUE, TARGET_ROAS)
+            max_cpc_bid: Max CPC bid limit in currency units (any strategy except MANUAL_CPC)
+
+        Returns:
+            Success message with the applied strategy and fields
+
+        Example:
+            google_ads_update_campaign_bidding(
+                customer_id="1234567890",
+                campaign_id="111111111",
+                target_cpa=25.00
+            )
+        """
+        with performance_logger.track_operation('update_campaign_bidding', customer_id=customer_id):
+            try:
+                client = get_auth_manager().get_client()
+                campaign_manager = CampaignManager(client)
+
+                if not bidding_strategy_type:
+                    rows = list(client.get_service("GoogleAdsService").search(
+                        customer_id=customer_id,
+                        query=(
+                            "SELECT campaign.bidding_strategy_type, campaign.bidding_strategy "
+                            f"FROM campaign WHERE campaign.id = {campaign_id}"
+                        )
+                    ))
+                    if not rows:
+                        return f"❌ Campaign {campaign_id} not found"
+                    if rows[0].campaign.bidding_strategy:
+                        return (
+                            f"❌ Campaign {campaign_id} uses portfolio strategy "
+                            f"{rows[0].campaign.bidding_strategy}. Edit it with "
+                            "google_ads_update_bidding_strategy, or pass bidding_strategy_type "
+                            "here to move the campaign onto its own strategy."
+                        )
+                    bidding_strategy_type = rows[0].campaign.bidding_strategy_type.name
+
+                name = bidding_strategy_type.upper()
+                if name not in BiddingStrategyType.__members__:
+                    return f"❌ Unknown bidding strategy type: {bidding_strategy_type}"
+                strategy = BiddingStrategyType[name]
+
+                cpa_strategies = (BiddingStrategyType.MAXIMIZE_CONVERSIONS, BiddingStrategyType.TARGET_CPA)
+                roas_strategies = (BiddingStrategyType.MAXIMIZE_CONVERSION_VALUE, BiddingStrategyType.TARGET_ROAS)
+                if target_cpa is not None and strategy not in cpa_strategies:
+                    return (f"❌ target_cpa does not apply to {strategy.value}. Pass "
+                            "bidding_strategy_type=MAXIMIZE_CONVERSIONS or TARGET_CPA to switch.")
+                if target_roas is not None and strategy not in roas_strategies:
+                    return (f"❌ target_roas does not apply to {strategy.value}. Pass "
+                            "bidding_strategy_type=MAXIMIZE_CONVERSION_VALUE or TARGET_ROAS to switch.")
+
+                result = campaign_manager.update_campaign_bidding(
+                    customer_id,
+                    campaign_id,
+                    strategy,
+                    target_cpa_micros=int(target_cpa * 1_000_000) if target_cpa is not None else None,
+                    target_roas=target_roas,
+                    cpc_bid_ceiling_micros=int(max_cpc_bid * 1_000_000) if max_cpc_bid is not None else None
+                )
+
+                # Audit log
+                audit_logger.log_api_call(
+                    customer_id=customer_id,
+                    operation="update_campaign_bidding",
+                    resource_type="campaign",
+                    resource_id=campaign_id,
+                    action="update",
+                    result="success",
+                    details={
+                        'bidding_strategy_type': result['bidding_strategy_type'],
+                        'updated_fields': result['updated_fields']
+                    }
+                )
+
+                # Invalidate cache
+                get_cache_manager().invalidate(customer_id, ResourceType.CAMPAIGN)
+
+                output = f"✅ Campaign {campaign_id} bidding updated!\n\n"
+                output += f"**Strategy**: {result['bidding_strategy_type']}\n"
+                output += f"**Updated Fields**: {', '.join(result['updated_fields'])}\n"
+                if target_cpa is not None:
+                    output += f"**Target CPA**: {'removed' if target_cpa == 0 else f'${target_cpa:.2f}'}\n"
+                if target_roas is not None:
+                    output += f"**Target ROAS**: {'removed' if target_roas == 0 else f'{target_roas:.2f} ({target_roas * 100:.0f}%)'}\n"
+                if max_cpc_bid is not None:
+                    output += f"**Max CPC Bid**: {'removed' if max_cpc_bid == 0 else f'${max_cpc_bid:.2f}'}\n"
+                output += "\nℹ️ Bidding changes restart the learning period (typically 7-14 days); avoid frequent changes."
+                return output
+
+            except Exception as e:
+                error_msg = ErrorHandler.handle_error(e, context="update_campaign_bidding")
+                return f"❌ Failed to update campaign bidding: {error_msg}"
+
+    @mcp.tool()
     def google_ads_update_campaign_status_v2(
         customer_id: str,
         campaign_id: str,
