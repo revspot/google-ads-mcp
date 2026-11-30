@@ -13,9 +13,11 @@ import json
 import logging
 import os
 import threading
+import time
 from typing import Optional, Dict, Any
 from datetime import datetime, timedelta
 from pathlib import Path
+import grpc
 from google.ads.googleads.client import GoogleAdsClient
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
@@ -29,6 +31,53 @@ logger = logging.getLogger(__name__)
 class AuthenticationError(Exception):
     """Custom exception for authentication errors."""
     pass
+
+
+class LoginCustomerIdInterceptor(grpc.UnaryUnaryClientInterceptor):
+    """Choose the login-customer-id header per call, from the customer the call targets.
+
+    A client built with one fixed login_customer_id (the MCC) reaches only the accounts
+    under that MCC. An account the OAuth user can open directly, without going through
+    that MCC, is refused with USER_PERMISSION_DENIED, because the header names a manager
+    that does not contain it. Every Google Ads request carries its customer_id, so the
+    header is chosen here instead:
+
+      * the target is directly accessible to the user (ListAccessibleCustomers) → itself;
+      * otherwise → the fallback MCC, which is what was sent on every call before.
+
+    Unary-unary only: no tool uses search_stream or the async client.
+    """
+
+    # ponytail: direct access + one fallback MCC. If a client ever sits under a manager
+    # other than the fallback, walk customer_client under each accessible manager here.
+    ACCESSIBLE_TTL_SECONDS = 600
+
+    def __init__(self, client, fallback: Optional[str]):
+        self._client = client
+        self._fallback = fallback
+        self._direct: frozenset = frozenset()
+        self._fetched_at = float("-inf")
+
+    def _login_for(self, customer_id: str) -> Optional[str]:
+        if not customer_id:
+            # ListAccessibleCustomers and the like name no customer: nothing to resolve,
+            # and resolving would call ListAccessibleCustomers from inside itself.
+            return self._fallback
+        # Refreshed on a TTL so an account linked after startup shows up without a
+        # restart. Unlocked: two threads may both refresh, and both get the same answer.
+        if time.monotonic() - self._fetched_at > self.ACCESSIBLE_TTL_SECONDS:
+            response = self._client.get_service("CustomerService").list_accessible_customers()
+            self._direct = frozenset(r.split("/")[-1] for r in response.resource_names)
+            self._fetched_at = time.monotonic()
+        return customer_id if customer_id in self._direct else self._fallback
+
+    def intercept_unary_unary(self, continuation, client_call_details, request):
+        login = self._login_for(getattr(request, "customer_id", ""))
+        if login:
+            client_call_details = client_call_details._replace(
+                metadata=[*(client_call_details.metadata or ()), ("login-customer-id", login)]
+            )
+        return continuation(client_call_details, request)
 
 
 class TokenManager:
@@ -196,11 +245,18 @@ class GoogleAdsAuthManager:
             if developer_token:
                 credentials["developer_token"] = developer_token
 
-            if login_customer_id:
-                credentials["login_customer_id"] = login_customer_id
-
-            # Create client
+            # login_customer_id is deliberately NOT put on the client: the library would
+            # send it on every call, which only works for accounts under that one MCC.
+            # LoginCustomerIdInterceptor picks the header per call and falls back to it.
             client = GoogleAdsClient.load_from_dict(credentials)
+            interceptor = LoginCustomerIdInterceptor(client, login_customer_id)
+            # Every tool calls client.get_service(name) with no interceptors, so wrapping
+            # it here routes all of them through the interceptor without touching any.
+            # Ours goes first in the list, so it runs before the library's own.
+            get_service = client.get_service
+            client.get_service = lambda name, *args, interceptors=None, **kwargs: get_service(
+                name, *args, interceptors=[interceptor, *(interceptors or [])], **kwargs
+            )
 
             # Store client and token manager
             self._clients[client_key] = client
