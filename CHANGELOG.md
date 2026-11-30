@@ -22,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - VirusTotal audit workflow and report generation script.
 - OSS governance files (`CODE_OF_CONDUCT.md`, issue/PR templates, Dependabot).
 
+### Fixed
+- `login-customer-id` is now chosen per call instead of fixed to one MCC: an account the
+  OAuth user can access directly logs in as itself, everything else falls back to the
+  configured MCC. Accounts outside that MCC no longer fail with `USER_PERMISSION_DENIED`,
+  and `google_ads_list_accounts` no longer lists them as "(inaccessible)".
+
 ### Changed
 - Packaging metadata and build targets in `pyproject.toml`.
 - Contributor setup and verification instructions.
