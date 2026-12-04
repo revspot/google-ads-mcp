@@ -185,6 +185,13 @@ class AdGroupManager:
             ad_group.cpc_bid_micros = updates["cpc_bid_micros"]
             update_mask_paths.append("cpc_bid_micros")
 
+        # Target CPA override: beats the campaign's target. None clears it (path in the
+        # mask, field left unset), so the ad group falls back to the campaign's target.
+        if "target_cpa_micros" in updates:
+            if updates["target_cpa_micros"] is not None:
+                ad_group.target_cpa_micros = updates["target_cpa_micros"]
+            update_mask_paths.append("target_cpa_micros")
+
         # Update CPM bid
         if "cpm_bid_micros" in updates:
             ad_group.cpm_bid_micros = updates["cpm_bid_micros"]

@@ -80,6 +80,22 @@ def test_update_ad_group_masks_url_fields():
     assert _mask(client) == ["final_url_suffix", "tracking_url_template"]
 
 
+def test_update_ad_group_sets_target_cpa_override():
+    client = _client()
+    AdGroupManager(client).update_ad_group("123", "789", {"target_cpa_micros": 8_000_000_000})
+    assert _mask(client) == ["target_cpa_micros"]
+    assert client.get_type("AdGroupOperation").update.target_cpa_micros == 8_000_000_000
+
+
+def test_update_ad_group_clears_target_cpa_override():
+    # None = clear: the path goes in the mask with the field left unset, so the ad
+    # group falls back to the campaign's target.
+    client = _client()
+    AdGroupManager(client).update_ad_group("123", "789", {"target_cpa_micros": None})
+    assert _mask(client) == ["target_cpa_micros"]
+    assert "target_cpa_micros" not in vars(client.get_type("AdGroupOperation").update)
+
+
 # --------------------------------------------------------------------------- extensions
 
 

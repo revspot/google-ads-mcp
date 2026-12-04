@@ -125,7 +125,8 @@ def register_ad_group_tools(mcp: FastMCP):
         status: Optional[str] = None,
         cpc_bid: Optional[float] = None,
         final_url_suffix: Optional[str] = None,
-        tracking_url_template: Optional[str] = None
+        tracking_url_template: Optional[str] = None,
+        target_cpa: Optional[float] = None
     ) -> str:
         """
         Update ad group settings.
@@ -140,6 +141,10 @@ def register_ad_group_tools(mcp: FastMCP):
                 e.g. 'utm_source=google&utm_medium=cpc'. Pass '' to clear. (optional)
             tracking_url_template: Tracking template for this ad group, e.g. '{lpurl}?src={network}'.
                 Pass '' to clear. (optional)
+            target_cpa: Ad-group target CPA in account currency (e.g. 8000 for ₹8,000).
+                Overrides the campaign's target CPA when the campaign bids with Target CPA
+                or Maximize Conversions with a target; otherwise ignored. Pass 0 to clear
+                the override so the ad group uses the campaign's target. (optional)
 
         Returns:
             Success message with updated fields
@@ -161,6 +166,10 @@ def register_ad_group_tools(mcp: FastMCP):
                     updates['final_url_suffix'] = final_url_suffix
                 if tracking_url_template is not None:
                     updates['tracking_url_template'] = tracking_url_template
+                if target_cpa is not None:
+                    if target_cpa < 0:
+                        return "❌ target_cpa cannot be negative. Pass 0 to clear the override."
+                    updates['target_cpa_micros'] = round(target_cpa * 1_000_000) or None
 
                 if not updates:
                     return "⚠️ No updates specified. Provide at least one field to update."
@@ -195,6 +204,9 @@ def register_ad_group_tools(mcp: FastMCP):
                     output += f"**New URL Suffix**: {final_url_suffix or '(cleared)'}\n"
                 if 'tracking_url_template' in updates:
                     output += f"**New Tracking Template**: {tracking_url_template or '(cleared)'}\n"
+                if 'target_cpa_micros' in updates:
+                    output += (f"**New Target CPA**: {target_cpa:,.2f}\n" if target_cpa
+                               else "**Target CPA**: override cleared, uses the campaign's target\n")
 
                 output += f"\nChanges have been applied to the ad group."
 
