@@ -125,28 +125,33 @@ def google_ads_list_accounts(
 
         accessible = customer_service.list_accessible_customers()
 
-        accounts = []
+        # ListAccessibleCustomers returns direct access only. customer_client, queried
+        # from each of those, returns the account itself plus, for a manager, every
+        # client below it: that is how accounts reached via the MCC get listed.
+        accounts = {}
         for resource_name in accessible.resource_names:
             cid = resource_name.split("/")[-1]
             try:
                 rows = ga_service.search(
                     customer_id=cid,
                     query=(
-                        "SELECT customer.id, customer.descriptive_name, "
-                        "customer.currency_code, customer.time_zone, customer.manager "
-                        "FROM customer"
+                        "SELECT customer_client.id, customer_client.descriptive_name, "
+                        "customer_client.currency_code, customer_client.time_zone, "
+                        "customer_client.manager FROM customer_client"
                     ),
                 )
                 for row in rows:
-                    accounts.append({
-                        "customer_id": str(row.customer.id),
-                        "name": row.customer.descriptive_name,
-                        "currency": row.customer.currency_code,
-                        "timezone": row.customer.time_zone,
-                        "is_manager": row.customer.manager,
+                    c = row.customer_client
+                    accounts.setdefault(str(c.id), {
+                        "customer_id": str(c.id),
+                        "name": c.descriptive_name,
+                        "currency": c.currency_code,
+                        "timezone": c.time_zone,
+                        "is_manager": c.manager,
                     })
             except Exception:
-                accounts.append({"customer_id": cid, "name": "(inaccessible)", "currency": "", "timezone": "", "is_manager": False})
+                accounts.setdefault(cid, {"customer_id": cid, "name": "(inaccessible)", "currency": "", "timezone": "", "is_manager": False})
+        accounts = list(accounts.values())
 
         if response_format == "json":
             return json.dumps(accounts, indent=2)
